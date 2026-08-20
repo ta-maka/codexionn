@@ -1,8 +1,13 @@
 #include "queue.h"
 
-void	queue_init(t_queue *queue)
+// backing array sized once, capacity == number of coders (never grows,
+// since at most one entry per coder can ever be queued at a time)
+int	queue_init(t_queue *heap, int capacity)
 {
-	queue->head = NULL;
-	queue->tail = NULL;
-	queue->size = 0;
+	heap->items = malloc(sizeof(*heap->items) * capacity);
+	if (!heap->items)
+		return (1);
+	heap->size = 0;
+	heap->capacity = capacity;
+	return (0);
 }

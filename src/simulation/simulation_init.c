@@ -4,96 +4,54 @@
 #include "dongle.h"
 #include "time_utils.h"
 
-static void	init_flags(t_simulation *sim)
-{
-	sim->mutex_initialized = 0;
-	sim->queue_cond_initialized = 0;
-	sim->state_cond_initialized = 0;
-	sim->coders_created = 0;
-	sim->manager_created = 0;
-	sim->monitor_created = 0;
-	sim->stop = 0;
-	sim->finished_coders = 0;
-}
-
-static void	init_coder(t_coder *coder, int id, t_simulation *sim)
-{
-	coder->id = id;
-	coder->state = CODER_WAITING;
-	coder->last_activity = sim->start_time;
-	coder->deadline = sim->start_time
-		+ sim->config.time_to_burnout;
-	coder->compile_count = 0;
-	coder->waiting = 0;
-	coder->granted = 0;
-	coder->dongle_id = 0;
-	coder->sim = sim;
-}
-
-static int	init_coders(t_simulation *sim)
+// runs before any thread exists (called from simulation_init, before
+// any pthread_create), so no lock is needed here at all
+static void	init_coders(t_simulation *sim)
 {
 	int	i;
 
-	sim->coders = malloc(sizeof(t_coder)
-			* sim->config.number_of_coders);
-	if (!sim->coders)
-		return (1);
 	i = 0;
-	while (i < sim->config.number_of_coders)
+	while (i < sim->config.coders)
 	{
-		init_coder(&sim->coders[i], i + 1, sim);
+		sim->coders[i].id = i + 1;                       // ids start at 1
+		sim->coders[i].state = CODER_WAITING;             // initial state
+		sim->coders[i].last_compile_start = sim->start_time; // burnout clock seed
+		sim->coders[i].sim = sim;                         // back-pointer for threads
+		sim->coders[i].arrival = 0;
+		sim->coders[i].sequence = 0;
+		sim->coders[i].compile_count = 0;
+		sim->coders[i].queued = 0;
+		sim->coders[i].granted = 0;
+		sim->coders[i].pre_enqueued = 0;
 		i++;
 	}
-	return (0);
-}
-
-static int	init_sync(t_simulation *sim)
-{
-	if (pthread_mutex_init(&sim->mutex, NULL) != 0)
-		return (1);
-	sim->mutex_initialized = 1;
-	if (pthread_cond_init(&sim->queue_cond, NULL) != 0)
-		return (1);
-	sim->queue_cond_initialized = 1;
-	if (pthread_cond_init(&sim->state_cond, NULL) != 0)
-		return (1);
-	sim->state_cond_initialized = 1;
-	return (0);
 }
 
 int	simulation_init(t_simulation *sim, int argc, char **argv)
 {
+	// zero everything first: every "*_ready" flag and pointer becomes
+	// 0/NULL, so simulation_destroy() is safe even if we fail 1 line later
 	memset(sim, 0, sizeof(*sim));
-	init_flags(sim);
-	if (parse_args(argc, argv, &sim->config) != 0)
-	{
-		fprintf(stderr, "Error: invalid arguments\n");
+	if (parse_args(argc, argv, &sim->config))
+		return (fprintf(stderr, "Error: invalid arguments\n"), 1);
+	sim->start_time = time_now_ms(); // t=0 reference for log timestamps
+	// each mutex/cond init sets its OWN ready flag right after success,
+	// so destroy() later knows exactly what was really constructed
+	if (pthread_mutex_init(&sim->state_lock, NULL)) // protects all shared sim state
 		return (1);
-	}
-	if (validate_config(&sim->config) != 0)
-	{
-		fprintf(stderr, "Error: invalid configuration\n");
-		return (1);
-	}
-	sim->start_time = time_now_ms();
-	queue_init(&sim->queue);
-	if (init_sync(sim) != 0)
-	{
-		fprintf(stderr, "Error: synchronization initialization failed\n");
-		simulation_destroy(sim);
-		return (1);
-	}
-	if (init_coders(sim) != 0)
-	{
-		fprintf(stderr, "Error: coder allocation failed\n");
-		simulation_destroy(sim);
-		return (1);
-	}
-	if (dongles_init(sim) != 0)
-	{
-		fprintf(stderr, "Error: dongle allocation failed\n");
-		simulation_destroy(sim);
-		return (1);
-	}
+	sim->state_ready = 1;
+	if (pthread_mutex_init(&sim->print_lock, NULL)) // protects stdout ordering only
+		return (simulation_destroy(sim), 1);
+	sim->print_ready = 1;
+	if (pthread_cond_init(&sim->state_cond, NULL)) // paired with state_lock
+		return (simulation_destroy(sim), 1);
+	sim->cond_ready = 1;
+	// allocate coders array, then init the heap and the dongle array;
+	// chained with || so the first failure stops the rest
+	sim->coders = malloc(sizeof(*sim->coders) * sim->config.coders);
+	if (!sim->coders || queue_init(&sim->heap, sim->config.coders)
+		|| dongles_init(sim))
+		return (simulation_destroy(sim), 1);
+	init_coders(sim); // only safe once every allocation above succeeded
 	return (0);
 }

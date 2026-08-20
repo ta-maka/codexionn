@@ -1,18 +1,11 @@
 #include "queue.h"
 
-void	queue_destroy(t_queue *queue)
+// only frees the pointer array itself; the t_coder structs it points
+// to are owned by sim->coders and freed separately in simulation_destroy
+void	queue_destroy(t_queue *heap)
 {
-	t_queue_node	*node;
-	t_queue_node	*next;
-
-	node = queue->head;
-	while (node)
-	{
-		next = node->next;
-		free(node);
-		node = next;
-	}
-	queue->head = NULL;
-	queue->tail = NULL;
-	queue->size = 0;
+	free(heap->items);
+	heap->items = NULL;
+	heap->size = 0;
+	heap->capacity = 0;
 }
